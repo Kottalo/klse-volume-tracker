@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chartPng } from '../lib/chart-image.js';
+import { INTRADAY_TELEGRAM_ON } from './fixtures/intraday-telegram.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'klse-tests-'));
 process.env.DATA_DIR = root;
@@ -801,7 +802,12 @@ function seedPotentialScan(time = '10:05:20', count = 2) {
   seedTrendMarket(count, 0.25);
   db.prepare('UPDATE live SET prevClose=price/1.075').run();
   briefingClock(time, count);
-  const cfg = { ...DEFAULTS, telegram_bot_token: 'FAKE_TEST_TOKEN', telegram_chat_id: 'TEST_CHAT' };
+  const cfg = {
+    ...DEFAULTS,
+    ...INTRADAY_TELEGRAM_ON,
+    telegram_bot_token: 'FAKE_TEST_TOKEN',
+    telegram_chat_id: 'TEST_CHAT',
+  };
   saveConfig(cfg);
   return cfg;
 }
@@ -1202,13 +1208,23 @@ test('independent switches still control only their own image notification type'
   }
 });
 
-test('upgrading text-only configuration preserves its text switch and restores the graphic switch', () => {
+test('upgrading to daily picks turns old intraday pushes web-only; switches saved afterwards are kept', () => {
   reset();
-  saveConfig({ potential_alerts_telegram: false, market_holidays: [] });
+  const intraday = Object.keys(INTRADAY_TELEGRAM_ON);
+  for (const old of [
+    { potential_alerts_telegram: false, market_holidays: [] }, // text-only version
+    { ...INTRADAY_TELEGRAM_ON, screen_on: true, market_holidays: [] }, // before daily picks
+  ]) {
+    saveConfig(old);
+    const config = server.loadConfig();
+    assert.equal(config.daily_picks_telegram, true);
+    for (const key of intraday) assert.equal(config[key], false, key);
+  }
   const config = server.loadConfig();
-  assert.equal(config.volume_alerts_telegram, false);
-  assert.equal(config.potential_alerts_telegram, true);
-  saveConfig({ ...config, potential_alerts_telegram: false, volume_alerts_telegram: true });
+  saveConfig({ ...config, volume_alerts_telegram: true });
+  assert.equal(server.loadConfig().volume_alerts_telegram, true);
   assert.equal(server.loadConfig().potential_alerts_telegram, false);
+  saveConfig({ ...server.loadConfig(), daily_picks_telegram: false });
+  assert.equal(server.loadConfig().daily_picks_telegram, false);
   assert.equal(server.loadConfig().volume_alerts_telegram, true);
 });

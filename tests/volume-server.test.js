@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { chartPng } from '../lib/chart-image.js';
+import { INTRADAY_TELEGRAM_ON } from './fixtures/intraday-telegram.js';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'klse-tests-'));
 process.env.DATA_DIR = root;
 process.env.ADMIN_TOKEN = 'test-admin';
@@ -43,7 +44,7 @@ function reset() {
     'kv',
   ])
     db.prepare(`DELETE FROM ${table}`).run();
-  saveConfig(DEFAULTS);
+  saveConfig({ ...DEFAULTS, ...INTRADAY_TELEGRAM_ON });
 }
 function scan(at = Date.now() / 1000, expected = 1, received = expected) {
   db.prepare('INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(
@@ -81,7 +82,12 @@ function stock(code = 'TEST', volume = 1500000, previous = 500000, extra = {}) {
 const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer test-admin' };
 const post = (url, body, auth = headers) =>
   realFetch(base + url, { method: 'POST', headers: auth, body: JSON.stringify(body) });
-const telegram = { ...DEFAULTS, telegram_bot_token: 'FAKE', telegram_chat_id: '123' };
+const telegram = {
+  ...DEFAULTS,
+  ...INTRADAY_TELEGRAM_ON,
+  telegram_bot_token: 'FAKE',
+  telegram_chat_id: '123',
+};
 
 test('triple-volume notifications require a rise from previous close; flat, down and unknown prices do not consume daily dedup', async () => {
   reset();
@@ -234,6 +240,7 @@ test('both volume gates apply without OHLC, long history or old strategy restric
   reset();
   const config = {
     ...DEFAULTS,
+    ...INTRADAY_TELEGRAM_ON,
     screen_on: false,
     screen_vol_mult: 99,
     screen_min_volume: 1e12,

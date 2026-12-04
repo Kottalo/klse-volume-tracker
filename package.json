@@ -15,6 +15,8 @@
     "preview:fixture": "node scripts/preview-fixture.js",
     "backtest:fetch": "node scripts/backtest/fetch-history.js",
     "backtest": "node scripts/backtest/run.js",
+    "backtest:research": "node scripts/backtest/research.js",
+    "backtest:picks": "node scripts/backtest/daily-picks.js",
     "format": "prettier --write server.js lib src tests scripts README.md package.json index.html .prettierrc.json .github/workflows/check.yml render.yaml",
     "format:check": "prettier --check server.js lib src tests scripts README.md package.json index.html .prettierrc.json .github/workflows/check.yml render.yaml"
   },

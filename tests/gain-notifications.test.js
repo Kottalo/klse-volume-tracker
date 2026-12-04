@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { recordGainNotifications, gainNotificationState } from '../lib/gain-notifications.js';
+import { INTRADAY_TELEGRAM_ON } from './fixtures/intraday-telegram.js';
 
 test('Pick A Stock daily gain notifications: boundaries, fresh OHLC, dedup and independent image delivery', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'klse-gain-'));
@@ -16,6 +17,7 @@ test('Pick A Stock daily gain notifications: boundaries, fresh OHLC, dedup and i
   Date.now = () => Date.parse('2026-10-05T10:30:00+08:00');
   const cfg = {
     ...DEFAULTS,
+    ...INTRADAY_TELEGRAM_ON,
     telegram_bot_token: 'FAKE',
     telegram_chat_id: '123',
     potential_alerts_telegram: false,

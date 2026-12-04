@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chartModel } from '../lib/stock-chart.js';
+import { INTRADAY_TELEGRAM_ON } from './fixtures/intraday-telegram.js';
 
 const cfg = { market_holidays: [] };
 const dates = [];
@@ -156,7 +157,12 @@ test('the shared sender enforces current and frozen conditions for every stock n
     realFetch = globalThis.fetch;
   const fixed = Date.parse('2026-10-26T10:30:00+08:00');
   Date.now = () => fixed;
-  const telegram = { ...DEFAULTS, telegram_bot_token: 'FAKE', telegram_chat_id: '123' };
+  const telegram = {
+    ...DEFAULTS,
+    ...INTRADAY_TELEGRAM_ON,
+    telegram_bot_token: 'FAKE',
+    telegram_chat_id: '123',
+  };
   try {
     db.prepare("INSERT INTO universe(stock,name,active) VALUES('UP','UP',1)").run();
     db.prepare(
