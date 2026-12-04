@@ -27,6 +27,7 @@ const time = (v) =>
     : '等待首次更新';
 const change = (s) => (s.prevClose > 0 ? (s.price / s.prevClose - 1) * 100 : null);
 const navItems = [
+  ['picks', 'check', '每日精选'],
   ['overview', 'grid', '图文精选'],
   ['volume', 'bell', '放量分析'],
   ['market', 'chart', '全市场'],
@@ -106,7 +107,7 @@ export default function App() {
   const [state, setState] = useState(null),
     [error, setError] = useState(''),
     [connected, setConnected] = useState(false);
-  const [page, setPage] = useState('overview'),
+  const [page, setPage] = useState('picks'),
     [filter, setFilter] = useState('all'),
     [query, setQuery] = useState('');
   const [favorites, setFavorites] = useState(initialFavorites),
@@ -214,6 +215,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const titles = {
+    picks: '每天收盘后，最多3只。',
     overview: '今日潜力精选。',
     volume: '三倍量＋100万股，当日涨7%–15%且现价高于MA5。',
     market: '从全市场找到你的关注。',
@@ -222,6 +224,7 @@ export default function App() {
     method: '每个信号，都有它的边界。',
   };
   const subtitles = {
+    picks: '规则固定、回测过；每一只推荐都按计划自动结算，赚和亏都公开记在成绩单上。',
     overview: '原版图文通知：分析蓄势、转强与突破，附K线及策略买点。',
     volume: '独立放量通知：今日量至少100万股且达到昨日3倍，附成交量对比和真实K线分析图。',
     market: '搜索公司或代码，点开股票查看分析依据。',
@@ -237,7 +240,7 @@ export default function App() {
           href="#"
           onClick={(e) => {
             e.preventDefault();
-            navigate('overview');
+            navigate('picks');
           }}
         >
           <span className="brand-mark">
@@ -341,6 +344,7 @@ export default function App() {
                   {state.status.lunch_break ? '上午快照' : '快照'} {time(state.status.last_poll)} ·
                   免费行情可能延迟
                 </div>
+                {page === 'picks' && <DailyPicks data={state.daily_picks} open={setSelected} />}
                 {page === 'overview' && (
                   <>
                     <section className="stats-grid" aria-label="市场概况">
@@ -680,11 +684,11 @@ export default function App() {
   );
 }
 
-function Stat({ label, value, unit, note, accent }) {
+function Stat({ label, value, unit, note, accent, tone = '' }) {
   return (
     <div className={`stat ${accent ? 'accent' : ''}`}>
       <span>{label}</span>
-      <div className="stat-value">
+      <div className={`stat-value ${tone}`}>
         {value}
         <small>{unit}</small>
       </div>
@@ -1770,6 +1774,448 @@ function VolumeNotifications({ data, open }) {
   );
 }
 
+// 推荐、止损、成交价一律显示3位小数，免得 RM 0.4004 显示成 RM 0.4 看起来像别的价钱。
+const pickPrice = (v) => (v == null ? '—' : `RM ${v.toFixed(3)}`);
+const shortDate = (d) => (d ? `${Number(d.slice(5, 7))}月${Number(d.slice(8, 10))}日` : '—');
+const ringgit = (v) =>
+  v == null
+    ? '—'
+    : v >= 1e8
+      ? `RM ${number(v / 1e8)} 亿`
+      : v >= 1e4
+        ? `RM ${number(v / 1e4, 0)} 万`
+        : `RM ${number(v, 0)}`;
+const PICK_STATUS = {
+  pending: ['待买入', 'tracking'],
+  open: ['持有中', 'building'],
+  closed: ['已结束', ''],
+  cancelled: ['没买', 'stale'],
+};
+const exitLabel = (why) =>
+  why === '止损'
+    ? '盘中碰到止损'
+    : why.startsWith('止损')
+      ? '开盘就跌破止损'
+      : why.startsWith('持有满')
+        ? '持有到期卖出'
+        : why.startsWith('疑似除权')
+          ? '疑似除权按前一天结算'
+          : why;
+const signedClass = (v) => (v == null ? '' : v > 0 ? 'up' : v < 0 ? 'down' : '');
+
+function PickStatus({ pick: p }) {
+  const [label, tone] = PICK_STATUS[p.status] || [p.status, ''];
+  return (
+    <>
+      <span className={`status-pill ${tone}`}>{label}</span>
+      {p.needs_review ? (
+        <span
+          className="status-pill extended pick-review"
+          title="期间价格整体调整过（多半是除权、送股或资本分配），收益已按调整后的价格换算，请人工核对。"
+        >
+          待核对
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+function PickCard({ pick: p, rule, open }) {
+  const m = p.metrics || {};
+  return (
+    <article className="opportunity-card pick-card">
+      <div className="card-top">
+        <span className="ticker">
+          {p.rank}. {p.stock}
+          {p.numeric_code ? ` · ${p.numeric_code}` : ''}
+        </span>
+        <PickStatus pick={p} />
+      </div>
+      <h3>{p.name}</h3>
+      <div className="card-price">
+        {pickPrice(p.signal_close)}
+        <span className={signedClass(m.gain)}>{percent(m.gain)}</span>
+        <small>推荐日收盘</small>
+      </div>
+      <dl className="pick-plan">
+        <div>
+          <dt>买</dt>
+          <dd>
+            {p.entry_date
+              ? `${shortDate(p.entry_date)}开盘 ${pickPrice(p.entry_price)}`
+              : '下一交易日开盘价买；开盘已低于止损价就不买'}
+          </dd>
+        </div>
+        <div>
+          <dt>止损</dt>
+          <dd>
+            {pickPrice(p.stop)}（比推荐日收盘低 {rule.stopPct}%，跌到就卖）
+          </dd>
+        </div>
+        <div>
+          <dt>卖</dt>
+          <dd>
+            {p.exit_date
+              ? `${shortDate(p.exit_date)} ${pickPrice(p.exit_price)}（${p.exit_reason}）`
+              : p.status === 'cancelled'
+                ? p.exit_reason
+                : `持有${p.hold_days}个交易日，约${shortDate(p.planned_exit)}收盘卖`}
+          </dd>
+        </div>
+      </dl>
+      <p className="conclusion">
+        依据：创{rule.highLookback}日收盘新高，量是20日均量的 {number(m.volume_multiple, 1)}{' '}
+        倍，近20日每日波动 {number(m.volatility20, 1)}%，20日平均成交额 {ringgit(m.average_value20)}
+        。
+      </p>
+      <div className="card-bottom">
+        <span>
+          {p.status === 'open' || p.status === 'closed' ? (
+            <>
+              {p.status === 'open' ? '目前' : '结果'}{' '}
+              <strong className={signedClass(p.return_pct)}>{percent(p.return_pct)}</strong>
+            </>
+          ) : (
+            '已扣来回成本计算'
+          )}
+        </span>
+        <button className="text-button" onClick={() => open(p.stock)}>
+          看K线和分析 <Icon name="arrow" size={16} />
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function BacktestTable({ record }) {
+  const rows = [
+    ['全部', record.all],
+    ['定规则用的 2022–2024', record.train],
+    ['检验段 2025 起', record.test],
+    ...Object.entries(record.by_year).map(([year, s]) => [`${year} 年`, s]),
+  ];
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>时段</th>
+            <th>推荐（只）</th>
+            <th>赚钱比例</th>
+            <th>每笔平均</th>
+            <th>赚的平均 / 亏的平均</th>
+            <th>同期可比股票</th>
+            <th>跑赢同期</th>
+            <th>最差一笔</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, s]) => (
+            <tr key={label}>
+              <td>{label}</td>
+              <td>{number(s.closed, 0)}</td>
+              <td>{s.win_rate == null ? '—' : `${number(s.win_rate, 1)}%`}</td>
+              <td className={signedClass(s.average_return)}>{percent(s.average_return)}</td>
+              <td>
+                <span className="up">{percent(s.average_win)}</span> /{' '}
+                <span className="down">{percent(s.average_loss)}</span>
+              </td>
+              <td className={signedClass(s.market_average_return)}>
+                {percent(s.market_average_return)}
+              </td>
+              <td>{s.compared ? `${number((s.beat_market / s.compared) * 100, 0)}%` : '—'}</td>
+              <td className="down">{percent(s.worst)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DailyPicks({ data, open }) {
+  const [all, setAll] = useState(null),
+    [loading, setLoading] = useState(false),
+    [loadError, setLoadError] = useState('');
+  if (!data) return <Empty title="正在读取每日精选" text="请等待资料更新。" />;
+  const { latest_run: run, today, scorecard: card, backtest: bt, rule, started } = data;
+  const live = new Map(data.picks.map((p) => [p.id, p]));
+  const picks = all ? all.picks.map((p) => live.get(p.id) || p) : data.picks;
+  const showAll = async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      setAll(await request('/api/picks'));
+    } catch {
+      setLoadError('暂时读不到完整记录，请稍后再试。');
+    } finally {
+      setLoading(false);
+    }
+  };
+  const exits = Object.entries(bt.exit_reasons || {})
+    .sort((a, b) => b[1] - a[1])
+    .map(([why, n]) => `${exitLabel(why)} ${number(n, 0)} 笔`)
+    .join(' · ');
+  return (
+    <>
+      <section className="panel pick-section">
+        <div className="section-heading">
+          <div>
+            <h2>{run ? `${shortDate(run.date)}收盘 · 今日精选` : '今日精选'}</h2>
+            <p>
+              每个交易日收盘、日线补齐后（约17:45）发布一次，最多 {rule.maxPicks} 只；Telegram
+              同时收到同一条。
+            </p>
+          </div>
+          {run && (
+            <span className="muted">
+              {run.candidates
+                ? `今天符合条件 ${run.candidates} 只${run.candidates > rule.maxPicks ? `，取成交额最大的 ${rule.maxPicks} 只` : ''}`
+                : '今天没有符合条件的'}{' '}
+              · 发布于 {time(run.created_at)}
+            </span>
+          )}
+        </div>
+        {!run ? (
+          <Empty
+            title="还没有发布过"
+            text="下一个交易日收盘、日线补齐后自动发布，之后每天这里都会更新。"
+          />
+        ) : today.length ? (
+          <div className="card-grid">
+            {today.map((p) => (
+              <PickCard key={p.id} pick={p} rule={rule} open={open} />
+            ))}
+          </div>
+        ) : (
+          <p className="pick-none">
+            {run.note && run.note !== '仅网页'
+              ? run.note
+              : '今天没有符合条件的股票，宁缺毋滥，不拿较弱的凑数。'}
+          </p>
+        )}
+      </section>
+
+      <section className="panel pick-section">
+        <div className="section-heading">
+          <div>
+            <h2>实盘成绩单</h2>
+            <p>
+              {started
+                ? `${shortDate(started)}起的每一只推荐都在这里，按上面的计划每天自动结算，不删不改。`
+                : '第一只推荐发布后开始记录，每一只都会公开结算。'}
+            </p>
+          </div>
+        </div>
+        <section className="stats-grid" aria-label="实盘成绩">
+          <Stat
+            label="已推荐"
+            value={number(card.total, 0)}
+            unit="只"
+            note={`已结束 ${card.closed} · 持有中 ${card.open} · 待买入 ${card.pending}${card.cancelled ? ` · 没买 ${card.cancelled}` : ''}`}
+          />
+          <Stat
+            label="已结束的里赚钱的"
+            value={card.win_rate == null ? '—' : number(card.win_rate, 1)}
+            unit={card.win_rate == null ? '' : '%'}
+            note={card.closed ? `${card.wins} / ${card.closed} 只` : '还没有已结束的推荐'}
+          />
+          <Stat
+            label="每笔平均（已扣成本）"
+            value={percent(card.average_return)}
+            tone={signedClass(card.average_return)}
+            note={
+              card.closed
+                ? `赚的平均 ${percent(card.average_win)} · 亏的平均 ${percent(card.average_loss)}`
+                : `回测：每笔平均 ${percent(bt.all.average_return)}`
+            }
+            accent
+          />
+          <Stat
+            label="同期可比股票平均"
+            value={percent(card.market_average_return)}
+            tone={signedClass(card.market_average_return)}
+            note={
+              card.compared
+                ? `${card.beat_market} / ${card.compared} 只跑赢同期`
+                : `同样的日子买卖 RM${rule.minPrice}–${rule.maxPrice} 的全部股票`
+            }
+          />
+        </section>
+        <p className="data-note pick-caution">
+          {bt.losing_windows
+            ? `回测里照日期连续跟 20 只已结束的推荐，平均是亏的机会约 ${bt.losing_windows[20]}%；连续 50 只约 ${bt.losing_windows[50]}%，连续 100 只也有约 ${bt.losing_windows[100]}%。`
+            : '回测里单只赚钱的只有约一半，整体能赚靠的是赚的时候赚得多。'}
+          所以几天、几周的成绩说明不了规则好坏；马上能核对的是每一只都公开、照同一个计划结算、不删不改。长期和下面的历史回测差得太远，才说明规则出了问题。
+        </p>
+        {picks.length ? (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>推荐日</th>
+                  <th>股票</th>
+                  <th>状态</th>
+                  <th>买入</th>
+                  <th>止损</th>
+                  <th>卖出 / 目前</th>
+                  <th>收益（扣成本）</th>
+                  <th>同期可比</th>
+                </tr>
+              </thead>
+              <tbody>
+                {picks.map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.signal_date}</td>
+                    <td>
+                      <button className="stock-link" onClick={() => open(p.stock)}>
+                        <strong>
+                          {p.stock}
+                          {p.numeric_code ? ` (${p.numeric_code})` : ''}
+                        </strong>
+                        <span>{p.name}</span>
+                      </button>
+                    </td>
+                    <td>
+                      <PickStatus pick={p} />
+                    </td>
+                    <td>
+                      {p.status === 'cancelled' ? (
+                        <span className="muted">
+                          没买
+                          <span className="pick-note">
+                            {shortDate(p.entry_date)}开盘 {pickPrice(p.entry_price)}
+                          </span>
+                        </span>
+                      ) : p.entry_date ? (
+                        <>
+                          {pickPrice(p.entry_price)}
+                          <span className="pick-note">{shortDate(p.entry_date)}开盘</span>
+                        </>
+                      ) : (
+                        <span className="muted">下一交易日开盘</span>
+                      )}
+                    </td>
+                    <td>{pickPrice(p.stop)}</td>
+                    <td>
+                      {p.status === 'closed' ? (
+                        <>
+                          {pickPrice(p.exit_price)}
+                          <span className="pick-note">
+                            {shortDate(p.exit_date)} · {p.exit_reason}
+                          </span>
+                        </>
+                      ) : p.status === 'open' ? (
+                        <>
+                          {pickPrice(p.last_price)}
+                          <span className="pick-note">
+                            {shortDate(p.last_date)}收盘 · 约{shortDate(p.planned_exit)}卖
+                          </span>
+                        </>
+                      ) : p.status === 'cancelled' ? (
+                        <span className="pick-note">{p.exit_reason}</span>
+                      ) : (
+                        <span className="pick-note">约{shortDate(p.planned_exit)}卖</span>
+                      )}
+                    </td>
+                    <td className={signedClass(p.return_pct)}>
+                      {percent(p.return_pct)}
+                      {p.status === 'open' && <span className="pick-note">还没结束</span>}
+                    </td>
+                    <td className={signedClass(p.market_return_pct)}>
+                      {percent(p.market_return_pct)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+        {data.total > picks.length && (
+          <div className="pick-more">
+            <button className="secondary-button" disabled={loading} onClick={showAll}>
+              {loading ? '读取中…' : `显示全部 ${number(data.total, 0)} 只`}
+            </button>
+            {loadError && <span className="muted">{loadError}</span>}
+          </div>
+        )}
+      </section>
+
+      <section className="panel pick-section">
+        <div className="section-heading">
+          <div>
+            <h2>历史回测 · 和线上同一份代码</h2>
+            <p>
+              {bt.from.slice(0, 4)}–{bt.to.slice(0, 4)}{' '}
+              年每天按同样的规则选、按同样的计划结算。2022–2024 年用来定规则和计划；2025
+              年起没参与挑规则，是检验段。
+            </p>
+          </div>
+        </div>
+        <BacktestTable record={bt} />
+        <p className="data-note">
+          全部照做的话，同时拿着平均 {number(bt.concurrent?.average, 1)} 只、最多{' '}
+          {number(bt.concurrent?.max, 0)} 只。出场：{exits}。资料：{bt.data}
+          ；已退市的股票不在里面，所以回测会比实际好看一些。回测更新于 {bt.generated_at}。
+        </p>
+      </section>
+
+      <section className="panel pick-section">
+        <div className="section-heading">
+          <h2>规则「{rule.name}」和交易计划</h2>
+        </div>
+        <div className="pick-rule">
+          <div>
+            <h3>选股（收盘后用当天为止的日线判断）</h3>
+            <ul>
+              <li>收盘价创近 {rule.highLookback} 个交易日的收盘新高</li>
+              <li>当天上涨，但涨幅不超过 {rule.maxGain}%（不追大涨）</li>
+              <li>成交量至少是前20日均量的 {rule.volumeMultiple} 倍</li>
+              <li>20日均线在60日均线之上</li>
+              <li>前20日每日涨跌的波动不超过 {rule.maxVolatility}%（走得稳）</li>
+              <li>
+                股价 RM{rule.minPrice} 到 RM{rule.maxPrice}（不含），前20日平均成交额至少{' '}
+                {ringgit(rule.minAverageValue)}
+              </li>
+              <li>
+                同一天超过 {rule.maxPicks} 只时取成交额最大的 {rule.maxPicks}{' '}
+                只；已推荐还没结束的股票不重复推荐
+              </li>
+            </ul>
+          </div>
+          <div>
+            <h3>交易计划（成绩单就按这个结算）</h3>
+            <ul>
+              <li>买：下一交易日开盘价；开盘已低于止损价就不买</li>
+              <li>
+                止损：推荐日收盘价的 {100 - rule.stopPct}
+                %，盘中碰到就按止损价卖；开盘就跌破的按开盘价算
+              </li>
+              <li>卖：没碰到止损的，第 {rule.holdDays} 个交易日收盘卖</li>
+              <li>每笔扣来回成本 {rule.costPct}%（佣金、印花税、清算费）</li>
+            </ul>
+          </div>
+        </div>
+        <div className="risk-box">
+          <h3>先看清楚风险</h3>
+          <ul>
+            <li>
+              单只推荐接近抛硬币：回测里约一半会亏，亏的平均 {percent(bt.all.average_loss)}
+              ，最差一笔 {percent(bt.all.worst)}。
+            </li>
+            <li>
+              整体能赚靠的是赚的时候赚得多（平均 {percent(bt.all.average_win)}
+              ）。只挑其中几只跟，结果可能和统计差很远。
+            </li>
+            <li>回测和实盘都用免费的日线资料，偶尔会有错，结算有疑问的会标「待核对」。</li>
+            <li>这不是投资建议，买卖请自己判断。</li>
+          </ul>
+        </div>
+      </section>
+    </>
+  );
+}
+
 function AdminSettings({ state, close, updated }) {
   const [botToken, setBotToken] = useState(''),
     [chatId, setChatId] = useState('');
@@ -1778,7 +2224,7 @@ function AdminSettings({ state, close, updated }) {
     [message, setMessage] = useState(''),
     [draft, setDraft] = useState(() => ({ ...state?.settings }));
   const fields = [
-    ['pick_count', '最多精选几只', 1, 5],
+    ['pick_count', '图文精选最多几只', 1, 5],
     ['min_average_daily_value', '20日平均成交额下限（RM，估算）', 0, 1000000000],
     ['screen_min_volume', '精选成交量下限（股，至少100万）', 1000000, 1000000000000],
 
@@ -1810,6 +2256,7 @@ function AdminSettings({ state, close, updated }) {
     const patch = Object.fromEntries(fields.map(([key]) => [key, Number(draft[key])]));
     patch.window = draft.window;
     patch.screen_on = draft.screen_on;
+    patch.daily_picks_telegram = draft.daily_picks_telegram !== false;
     patch.potential_alerts_telegram = draft.potential_alerts_telegram !== false;
     patch.volume_alerts_telegram = draft.volume_alerts_telegram !== false;
     patch.gain_alerts_telegram = draft.gain_alerts_telegram !== false;
@@ -1879,6 +2326,18 @@ function AdminSettings({ state, close, updated }) {
           <label className="checkbox-label">
             <input
               type="checkbox"
+              checked={draft.daily_picks_telegram !== false}
+              onChange={(e) => setDraft({ ...draft, daily_picks_telegram: e.target.checked })}
+            />
+            每日精选：每个交易日收盘后一条，最多3只，附买卖计划和成绩单
+          </label>
+          <p className="data-note">
+            下面是盘中推送：加起来一天几十条，回测过的几类平均都不比随便买好，默认只在网页显示；打开后才推送到
+            Telegram。
+          </p>
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
               checked={draft.potential_alerts_telegram !== false}
               onChange={(e) => setDraft({ ...draft, potential_alerts_telegram: e.target.checked })}
             />
@@ -1935,7 +2394,7 @@ function AdminSettings({ state, close, updated }) {
             />
           </label>
           <p className="data-note">
-            两类通知独立开关、独立去重，可同时发送。上面的分析参数只影响图文精选，不影响放量筛选。固定每5分钟扫描。
+            每类通知独立开关、独立去重。上面的分析参数只影响图文精选，不影响每日精选和放量筛选。盘中固定每5分钟扫描。
           </p>
         </div>
         <p className="data-note">

@@ -42,6 +42,15 @@ import {
 import { validateSettings, parameterPatch, ValidationError } from './lib/settings.js';
 import { protectApi } from './lib/security.js';
 import {
+  backtestLine,
+  dailyPickState,
+  dailyPickTiming,
+  ensureDailyPickTables,
+  recordMissedRun,
+  runDailyPicks,
+  scorecardLines,
+} from './lib/daily-pick-service.js';
+import {
   BRIEFING_SLOTS,
   conciseReason,
   nextTradingDate,
@@ -94,11 +103,14 @@ const DEFAULTS = {
   final_briefing_on: false,
   half_hour_briefing_on: false,
   final_briefing_telegram: true,
-  potential_alerts_telegram: true,
-  volume_alerts_telegram: true,
-  gain_alerts_telegram: true,
-  gain_5d_alerts_telegram: true,
-  gain_20d_alerts_telegram: true,
+  // 每天收盘后一条「每日精选」。盘中推送加起来一天几十条，回测过的几类平均都不比随便买好（docs/backtest-confirmation-signals.md），
+  // 默认只留在网页，不再推送到 Telegram；管理员仍可在设置里打开。
+  daily_picks_telegram: true,
+  potential_alerts_telegram: false,
+  volume_alerts_telegram: false,
+  gain_alerts_telegram: false,
+  gain_5d_alerts_telegram: false,
+  gain_20d_alerts_telegram: false,
   win_pct: 8, // 观察名单里涨到这个幅度算「应证」
   loss_pct: 5, // 跌到这个幅度算「证伪」
   watch_days: 15, // 观察多少天后没动静就归档
@@ -162,6 +174,13 @@ function log(msg) {
 }
 
 // ---------------- 配置 ----------------
+const INTRADAY_TELEGRAM_SWITCHES = [
+  'potential_alerts_telegram',
+  'volume_alerts_telegram',
+  'gain_alerts_telegram',
+  'gain_5d_alerts_telegram',
+  'gain_20d_alerts_telegram',
+];
 function loadConfig() {
   let cfg = { ...DEFAULTS };
   try {
@@ -176,6 +195,9 @@ function loadConfig() {
       cfg.volume_alerts_telegram = raw.potential_alerts_telegram;
       cfg.potential_alerts_telegram = DEFAULTS.potential_alerts_telegram;
     }
+    // 升级到每日精选：旧配置里打开的盘中推送一律改为只留网页（下次保存设置时写入）。
+    if (!Object.hasOwn(raw, 'daily_picks_telegram'))
+      for (const key of INTRADAY_TELEGRAM_SWITCHES) cfg[key] = false;
   } catch {}
   if (!Array.isArray(cfg.watchlist)) {
     cfg.watchlist = DEFAULT_WATCHLIST.map(([code, name]) => ({ code, name }));
@@ -322,6 +344,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS notification_outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, text TEXT, attempts INTEGER DEFAULT 0,
   sent_at INTEGER, last_error TEXT
 );`);
+ensureDailyPickTables(db);
 db.exec(`CREATE TABLE IF NOT EXISTS closing_briefings (
   date TEXT,slot TEXT,created_at REAL,quote_at REAL,status TEXT,items TEXT,text TEXT,outbox_id INTEGER,
   minimum_multiple REAL DEFAULT 3,
@@ -1189,10 +1212,34 @@ function cmdStats() {
   ].join('\n');
 }
 
+function cmdPicks() {
+  const run = db.prepare('SELECT * FROM daily_pick_runs ORDER BY date DESC LIMIT 1').get();
+  if (!run) return '每日精选还没开始：每个交易日收盘后（约17:45）发一次。';
+  return run.text || `${run.date}：${run.note || '没有推荐'}`;
+}
+
+function cmdRecord() {
+  const state = dailyPickState(db);
+  const lines = ['📈 每日精选成绩单', '', ...scorecardLines(state.scorecard, state.started)];
+  const closed = state.picks.filter((p) => p.status === 'closed').slice(0, 10);
+  if (closed.length) {
+    lines.push('', '最近结束的：');
+    for (const p of closed)
+      lines.push(
+        `· ${p.signal_date} ${p.stock} ${p.return_pct > 0 ? '+' : ''}${p.return_pct.toFixed(2)}%（${p.exit_reason}）`,
+      );
+  }
+  lines.push('', backtestLine());
+  if (process.env.PUBLIC_URL) lines.push('', `完整记录：${process.env.PUBLIC_URL}`);
+  return lines.join('\n');
+}
+
 function cmdHelp() {
   return [
     '🤖 KLSE Tracker 指令',
     '',
+    '/picks          今天的每日精选（收盘后约17:45更新）',
+    '/record         每日精选成绩单：每一只推荐的结果',
     '/bot <任何话>   直接跟 AI 对话, 例: /bot 你好 或 /bot MAYBANK 值得买吗',
     '/stock <代码>   查单只股票现在的完整情况',
     '/screen         强势筛选: 20日涨15-25% + 放量3倍 + 站上MA5 + 四线多头排列',
@@ -1505,7 +1552,9 @@ async function handleTelegramMessage(msg, cfg) {
       return ai || '（AI 没有回应——可能是没配 key，或者请求失败了）';
     }
     if (cmd === 'stock' || cmd === 's') return await cmdStock(arg);
-    if (cmd === 'top' || cmd === 'picks') return cmdTop();
+    if (cmd === 'picks' || cmd === 'today') return cmdPicks();
+    if (cmd === 'record' || cmd === 'score') return cmdRecord();
+    if (cmd === 'top') return cmdTop();
     if (cmd === 'screen' || cmd === 'scr') return cmdScreen(arg);
     if (cmd === 'watch' || cmd === 'w') return cmdWatch(arg);
     if (cmd === 'stats') return cmdStats();
@@ -1955,6 +2004,22 @@ function deliverOutbox(cfg = loadConfig()) {
           .all(rule.kind),
       );
     for (const item of pending) {
+      if (item.kind === 'daily_picks') {
+        const reason =
+          cfg.daily_picks_telegram === false
+            ? '仅网页'
+            : Date.now() / 1000 - item.ts > 16 * 3600
+              ? '已过下一交易日开盘，停止发送旧推荐'
+              : null;
+        if (reason) {
+          db.prepare('UPDATE notification_outbox SET cancelled_at=?,last_error=? WHERE id=?').run(
+            Math.floor(Date.now() / 1000),
+            reason,
+            item.id,
+          );
+          continue;
+        }
+      }
       if (
         (!['volume', 'gain', 'gain_5d', 'gain_20d'].includes(item.kind) &&
           item.charts &&
@@ -2557,6 +2622,39 @@ function maybeBackfill() {
       .catch((e) => log('自动回填失败: ' + e.message));
   }
 }
+// 每日精选：收盘后（日线回填够了）发一次；错过下一交易日开盘就只记一笔“错过”，不补发。
+let dailyPickBusy = false;
+function maybeRunDailyPicks(cfg = loadConfig()) {
+  if (dailyPickBusy || backfillPromise) return null;
+  dailyPickBusy = true;
+  try {
+    const date = completedMarketDate(cfg);
+    const timing = dailyPickTiming(db, date, Date.now() / 1000, cfg.market_holidays || []);
+    if (timing.action === 'missed') {
+      recordMissedRun(db, date);
+      log(`每日精选 ${date}：错过发布时间，未发推荐`);
+    }
+    if (timing.action !== 'run') return null;
+    const result = runDailyPicks(db, cfg, {
+      date,
+      share: timing.share,
+      url: process.env.PUBLIC_URL || '',
+    });
+    if (result) {
+      log(
+        `每日精选 ${date}：候选 ${result.candidates} 只，推荐 ${result.picks.join('、') || '无'}`,
+      );
+      broadcast();
+      deliverOutbox(cfg).catch((e) => log('每日精选发送失败: ' + e.message));
+    }
+    return result;
+  } catch (e) {
+    log('每日精选失败: ' + e.message);
+    return null;
+  } finally {
+    dailyPickBusy = false;
+  }
+}
 function startPolling() {
   if (pollTimer) return;
   pollTimer = setInterval(() => {
@@ -2564,6 +2662,7 @@ function startPolling() {
   }, 15000); // Five-minute throttle; avoid a full extra minute after a slow scan.
   setInterval(() => {
     maybeBackfill(); // 收盘后回填昨日量
+    maybeRunDailyPicks();
     deliverOutbox(loadConfig()).catch((e) => log('通知重试失败: ' + e.message));
   }, 60 * 1000);
   // Telegram 指令轮询: 独立 5 秒 tick, 内部是 25 秒长轮询(有锁防重入), 所以收消息很跟手
@@ -2966,6 +3065,7 @@ function buildState() {
       gain_alerts_telegram: cfg.gain_alerts_telegram !== false,
       gain_5d_alerts_telegram: cfg.gain_5d_alerts_telegram !== false,
       gain_20d_alerts_telegram: cfg.gain_20d_alerts_telegram !== false,
+      daily_picks_telegram: cfg.daily_picks_telegram !== false,
       win_pct: cfg.win_pct ?? 8,
       loss_pct: cfg.loss_pct ?? 5,
       watch_days: cfg.watch_days ?? 15,
@@ -2986,6 +3086,7 @@ function buildState() {
     volume_notifications: volumeNotificationState(db, cfg),
     gain_notifications: gainNotificationState(db, cfg),
     period_gain_notifications: periodGainNotificationState(db, cfg),
+    daily_picks: dailyPickState(db, { limit: 60, holidays: cfg.market_holidays || [] }),
     alerts: db.prepare('SELECT * FROM alerts ORDER BY id DESC LIMIT 50').all(),
     admin_enabled: !!process.env.ADMIN_TOKEN,
     status: {
@@ -3046,6 +3147,9 @@ app.get('/api/volume/:code', (req, res) => {
   const stock = getStocks().find((s) => s.code === code || s.numeric_code === code);
   res.status(stock ? 200 : 404).json(stock || { error: '没有这只股票。' });
 });
+app.get('/api/picks', (_req, res) =>
+  res.json(dailyPickState(db, { holidays: loadConfig().market_holidays || [] })),
+);
 app.get('/api/coverage', (req, res) => res.json(getAnalysisOverview(loadConfig()).coverage));
 app.get('/api/signals', (req, res) => {
   getAnalysisOverview(loadConfig());
@@ -3660,6 +3764,7 @@ export {
   computeVolumes,
   handleTelegramMessage,
   sendTelegramText,
+  maybeRunDailyPicks,
 };
 
 if (IS_ENTRY) {

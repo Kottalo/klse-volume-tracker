@@ -120,6 +120,101 @@ db.prepare('INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)').run(
   'market_scan_coverage',
   JSON.stringify({ expected: count, received: count, valid: count, at: fixed / 1000 }),
 );
+// 每日精选：标明是示例的推荐和结算记录，各种状态都有一条，只用于界面验收。
+const pickDate = dates.at(-1);
+const insertPick = db.prepare(
+  `INSERT INTO daily_picks(signal_date,stock,name,numeric_code,rank,signal_close,stop,hold_days,metrics,published_at,status,
+    entry_date,entry_price,exit_date,exit_price,exit_reason,days_held,last_date,last_price,return_pct,market_return_pct,needs_review,updated_at)
+   VALUES(?,?,?,?,?,?,?,20,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+);
+function samplePick(day, code, rank, close, status, extra = {}) {
+  const [, name] = samples.find((s) => s[0] === code);
+  const entry = extra.entry ?? close * 1.004;
+  const at = (i) => dates[Math.min(day + i, dates.length - 1)];
+  const exitPrice = extra.ret == null ? null : entry * (1 + (extra.ret + 0.4) / 100);
+  insertPick.run(
+    dates[day],
+    code,
+    name,
+    String(1000 + samples.findIndex((s) => s[0] === code)),
+    rank,
+    close,
+    Math.round(close * 0.88 * 10000) / 10000,
+    JSON.stringify({
+      gain: extra.gain ?? 2.4,
+      volume_multiple: extra.multiple ?? 2.1,
+      volatility20: extra.volatility ?? 1.7,
+      average_value20: extra.value ?? 1850000,
+    }),
+    fixed / 1000,
+    status,
+    status === 'pending' ? null : at(1),
+    status === 'pending' ? null : entry,
+    status === 'closed' || status === 'cancelled' ? at(extra.days ?? 1) : null,
+    status === 'closed' ? exitPrice : null,
+    extra.reason ?? null,
+    status === 'pending' ? null : (extra.days ?? 0),
+    status === 'open' ? pickDate : null,
+    status === 'open' ? exitPrice : null,
+    extra.ret ?? null,
+    status === 'closed' ? (extra.market ?? -0.3) : null,
+    extra.review ? 1 : 0,
+    fixed / 1000,
+  );
+}
+samplePick(18, 'EXAMPLE6', 1, 1.18, 'cancelled', {
+  entry: 1.02,
+  reason: '开盘已低于止损价，按计划不买',
+});
+samplePick(20, 'EXAMPLE3', 1, 0.62, 'closed', {
+  ret: 14.62,
+  days: 20,
+  market: 0.8,
+  reason: '持有满20个交易日卖出',
+});
+samplePick(24, 'EXAMPLE1', 1, 1.34, 'closed', {
+  ret: -12.4,
+  days: 6,
+  market: -1.2,
+  reason: '止损',
+});
+samplePick(24, 'EXAMPLE2', 2, 0.74, 'closed', {
+  ret: -15.9,
+  days: 3,
+  market: -0.6,
+  reason: '止损（开盘跌破）',
+});
+samplePick(30, 'EXAMPLE4', 1, 2.45, 'closed', {
+  ret: 3.2,
+  days: 9,
+  market: 0.3,
+  review: true,
+  reason: '疑似除权或资本分配（单日跳空超过30%），按前一交易日收盘结算',
+});
+samplePick(36, 'EXAMPLE5', 1, 0.415, 'closed', {
+  ret: 6.1,
+  days: 20,
+  market: -0.9,
+  reason: '持有满20个交易日卖出',
+});
+samplePick(dates.length - 15, 'EXAMPLE4', 1, 2.61, 'open', { ret: -3.1, days: 14 });
+samplePick(dates.length - 8, 'EXAMPLE2', 1, 0.835, 'open', { ret: 4.21, days: 7 });
+samplePick(dates.length - 1, 'EXAMPLE1', 1, 1.42, 'pending', {
+  gain: 2.9,
+  multiple: 2.4,
+  volatility: 1.6,
+  value: 3200000,
+});
+samplePick(dates.length - 1, 'EXAMPLE5', 2, 0.865, 'pending', { gain: 1.2, value: 1400000 });
+samplePick(dates.length - 1, 'EXAMPLE6', 3, 0.455, 'pending', {
+  gain: 4.6,
+  multiple: 3.3,
+  volatility: 2.3,
+  value: 610000,
+});
+db.prepare(
+  'INSERT INTO daily_pick_runs(date,created_at,candidates,picked,data_share,text,note) VALUES(?,?,5,3,0.97,?,NULL)',
+).run(pickDate, Date.parse(pickDate + 'T17:52:00+08:00') / 1000, '示例');
 recordPotentialAlerts({ ...cfg, potential_alerts_telegram: false });
 recordVolumeAlerts({ ...cfg, volume_alerts_telegram: false });
 const httpServer = app.listen(port, '127.0.0.1', () =>

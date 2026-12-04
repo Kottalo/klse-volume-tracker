@@ -10,6 +10,7 @@ import {
   periodGainNotificationState,
 } from '../lib/period-gain-notifications.js';
 import { validateSettings } from '../lib/settings.js';
+import { INTRADAY_TELEGRAM_ON } from './fixtures/intraday-telegram.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'klse-period-gain-'));
 process.env.DATA_DIR = root;
@@ -22,6 +23,7 @@ const realNow = Date.now,
 const fixed = Date.parse('2026-10-26T10:30:00+08:00');
 const cfg = {
   ...DEFAULTS,
+  ...INTRADAY_TELEGRAM_ON,
   telegram_bot_token: 'FAKE',
   telegram_chat_id: '123',
   potential_alerts_telegram: false,
@@ -241,6 +243,7 @@ test('normal broadcast evaluates both periods; public state and image endpoints 
   globalThis.fetch = async () => Response.json({});
   await runBroadcast({
     ...DEFAULTS,
+    ...INTRADAY_TELEGRAM_ON,
     potential_alerts_telegram: false,
     volume_alerts_telegram: false,
   });
