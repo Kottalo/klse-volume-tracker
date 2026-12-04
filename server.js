@@ -69,7 +69,7 @@ const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const DB_PATH = path.join(DATA_DIR, 'data.db');
 const DIST = path.join(__dirname, 'dist');
 const PORT = process.env.PORT || 8080;
-const VERSION = 'v3.4-notification-price-cap';
+const VERSION = 'v3.5-daily-picks';
 let analysisCache = null;
 
 const DEFAULTS = {
